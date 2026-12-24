@@ -1,0 +1,38 @@
+# A small app that shows the parts of BengAIChat on their own, with a conversation it makes up:
+# for trying a change by hand on iOS and on the Mac, and as an example of using the parts.
+# Generate the project with `xcodegen generate` here; the project itself is not kept.
+name: BengAIChatDemo
+options:
+  bundleIdPrefix: dev.bengaichat
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "26.0"
+    macOS: "26.0"
+packages:
+  BengAIChat:
+    path: ..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  BengAIChatDemo:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - path: App
+    dependencies:
+      - package: BengAIChat
+        products: [BengAIChat, BengAIChatCore]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: BengAIChat Demo
+        UILaunchScreen: {}
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.bengaichat.demo
+        TARGETED_DEVICE_FAMILY: "1,2"
