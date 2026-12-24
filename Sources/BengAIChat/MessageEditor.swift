@@ -183,7 +183,8 @@ private struct MessageField: NSViewRepresentable {
         // What is put into the field here is the model's own: it is not told back.
         context.coordinator.applying = true
         defer { context.coordinator.applying = false }
-        if view.string != text { view.string = text }
+        // As it is spelled: the caret is counted in the units of the model's text.
+        if Spelled(view.string) != Spelled(text) { view.string = text }
         let selected = view.selectedRange()
         let length = (text as NSString).length
         if selected.length == 0, selected.location != caret, caret <= length {
@@ -333,6 +334,8 @@ private struct MessageField: UIViewRepresentable {
         view.accessibilityLabel = label
         context.coordinator.applying = true
         view.text = text
+        // The model's caret from the start: a field given a text puts its own at the end.
+        view.selectedRange = NSRange(location: min(max(caret, 0), (text as NSString).length), length: 0)
         context.coordinator.applying = false
         context.coordinator.agreed = caret
         return view
@@ -345,7 +348,8 @@ private struct MessageField: UIViewRepresentable {
         if shown.textColor != textColor { view.textColor = textColor.map { UIColor($0) } ?? .label }
         if shown.tint != tint { view.tintColor = UIColor(tint) }
         if shown.label != label { view.accessibilityLabel = label }
-        let changed = view.text != text
+        // As it is spelled: the caret is counted in the units of the model's text.
+        let changed = Spelled(view.text) != Spelled(text)
         // The field and the model already agree. While a conversion is in progress the
         // input method may move the caret inside it without a word: that is no caret of the model's.
         guard changed || caret != coordinator.agreed else { return }

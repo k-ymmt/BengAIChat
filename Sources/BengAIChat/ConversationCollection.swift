@@ -11,7 +11,8 @@ struct ConversationCollection: UIViewRepresentable {
     let rows: [ListedRow]
     /// What covers the list's ends: the bars above, the field and what else stands below, the keyboard.
     let insets: EdgeInsets
-    let metrics: ConversationMetrics
+    /// The look the rows are drawn in: a row drawn is drawn again when it changes.
+    let style: ChatStyle
     let sends: Int
     let onNearBeginning: (() -> Void)?
     let onNear: (String) -> Void
@@ -29,8 +30,8 @@ struct ConversationCollection: UIViewRepresentable {
     func updateUIView(_ view: ConversationCollectionView, context: Context) {
         view.older = onNearBeginning
         view.near = onNear
-        view.layout.metrics = metrics
-        context.coordinator.update(rows: rows, insets: insets, sends: sends, row: row)
+        view.layout.metrics = style.conversation
+        context.coordinator.update(rows: rows, insets: insets, style: style, sends: sends, row: row)
     }
 
     @MainActor
@@ -39,6 +40,7 @@ struct ConversationCollection: UIViewRepresentable {
         private var dataSource: UICollectionViewDiffableDataSource<Int, String>?
         private var rows: [String: ListedRow] = [:]
         private var row: (ListedRow) -> AnyView = { _ in AnyView(EmptyView()) }
+        private var style: ChatStyle?
         var sends = 0
 
         func attach(_ view: ConversationCollectionView) {
@@ -57,9 +59,12 @@ struct ConversationCollection: UIViewRepresentable {
             }
         }
 
-        func update(rows list: [ListedRow], insets: EdgeInsets, sends: Int, row: @escaping (ListedRow) -> AnyView) {
+        func update(rows list: [ListedRow], insets: EdgeInsets, style: ChatStyle, sends: Int, row: @escaping (ListedRow) -> AnyView) {
             guard let view, let dataSource else { return }
             self.row = row
+            // A cell keeps what it drew: under another look, every row drawn is drawn again.
+            let restyled = self.style != nil && self.style != style
+            self.style = style
             let old = rows
             rows = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
             view.cover(top: insets.top, bottom: insets.bottom, leading: insets.leading, trailing: insets.trailing)
@@ -82,8 +87,13 @@ struct ConversationCollection: UIViewRepresentable {
                 moved = true
             }
             // A row that is drawn otherwise now: drawn again, and measured again by its cell.
-            let changed = list.filter { old[$0.id] != nil && old[$0.id] != $0 }.map(\.id)
-            if !changed.isEmpty { snapshot.reconfigureItems(changed) }
+            let changed = list.filter { old[$0.id] != nil && (restyled || old[$0.id] != $0) }.map(\.id)
+            if !changed.isEmpty {
+                // What such a row says of itself may have changed with what it shows: the
+                // layout is asked for a row's mark and whether it keeps its place.
+                if !moved { view.layout.refresh(rows: list) }
+                snapshot.reconfigureItems(changed)
+            }
             if moved || !changed.isEmpty {
                 view.rowsChanged()
                 dataSource.apply(snapshot, animatingDifferences: false)
@@ -395,6 +405,14 @@ final class ConversationLayout: UICollectionViewLayout {
         let estimates = Dictionary(rows.map { ($0.id, $0.estimatedHeight(width: width)) }, uniquingKeysWith: { _, new in new })
         column.set(ids: rows.map(\.id)) { estimates[$0] ?? 40 }
         invalidateLayout()
+    }
+
+    /// The same rows in the same order, as they are now: a row may say otherwise of itself
+    /// (its mark, whether it keeps the conversation still) once what it shows has changed.
+    /// The column and what was measured stay.
+    func refresh(rows: [ListedRow]) {
+        self.rows = rows
+        keeping = Set(rows.lazy.filter(\.keepsPlace).map(\.id))
     }
 
     override func prepare() {

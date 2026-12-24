@@ -20,6 +20,7 @@ let package = Package(
         .target(name: "BengAIChatCore"),
         .target(name: "BengAIChat", dependencies: ["BengAIChatCore"]),
         .testTarget(name: "BengAIChatCoreTests", dependencies: ["BengAIChatCore"]),
+        .testTarget(name: "BengAIChatTests", dependencies: ["BengAIChat", "BengAIChatCore"]),
         // The check of `NestedScroll` in a real window on a Mac (`Checks/nested-scroll.sh`). No
         // product: an app that uses the package builds none of it.
         .executableTarget(name: "nested-scroll-check", dependencies: ["BengAIChat"], path: "Checks/nested-scroll"),

@@ -49,17 +49,19 @@ public enum SlashKey: Sendable {
 
 /// Which candidate is marked: the first whenever the candidates are others than before.
 public struct SlashMark: Equatable, Sendable {
-    private var names: [String] = []
+    /// The candidates the mark was set among, by their names as they are spelled.
+    private var names: [Spelled] = []
     private var at = 0
 
     public init() {}
 
+    /// Which of `candidates` is marked: always one of them, the first when there is none.
     public func index(in candidates: [some SlashChoice]) -> Int {
-        names == candidates.map(\.name) ? min(at, max(candidates.count - 1, 0)) : 0
+        names == candidates.map(\.spelling) ? min(max(at, 0), max(candidates.count - 1, 0)) : 0
     }
 
     public mutating func set(_ at: Int, in candidates: [some SlashChoice]) {
-        names = candidates.map(\.name)
+        names = candidates.map(\.spelling)
         self.at = at
     }
 }
@@ -73,6 +75,10 @@ extension View {
     /// (`now`), a frame after `typing` changed, so that laying the candidates out never
     /// holds back the field: the field draws what was typed first. Candidates that go are
     /// taken away at once: the keys are the field's again from then on.
+    ///
+    /// `now` is asked a frame later and must read what the model offers at that moment (a
+    /// property of the model, not a value the closure caught when the view was made): what
+    /// was closed in between is then found closed.
     public func showing<Typing: Equatable>(_ typing: Typing?, in shown: Binding<Typing?>, now: @escaping @MainActor () -> Typing?) -> some View {
         onChange(of: typing, initial: true) { _, typing in
             guard typing != nil else {
@@ -89,7 +95,7 @@ extension View {
 
     /// Forgets the mark with the candidates it was among: the same ones shown again later begin at the first.
     public func forgetting(_ mark: Binding<SlashMark>, with candidates: [some SlashChoice]?) -> some View {
-        onChange(of: candidates?.map(\.name)) { mark.wrappedValue = SlashMark() }
+        onChange(of: candidates?.map(\.spelling)) { mark.wrappedValue = SlashMark() }
     }
 }
 
@@ -133,8 +139,9 @@ public struct SlashCandidatesView<Choice: SlashChoice, Note: View, Row: View>: V
         self.row = row
     }
 
-    private var markedName: String? {
-        marked.flatMap { candidates.indices.contains($0) ? candidates[$0].name : nil }
+    /// The marked candidate's name, as it is spelled: two spellings of one letter are two names.
+    private var markedName: Spelled? {
+        marked.flatMap { candidates.indices.contains($0) ? Spelled(candidates[$0].name) : nil }
     }
 
     public var body: some View {
@@ -143,7 +150,7 @@ public struct SlashCandidatesView<Choice: SlashChoice, Note: View, Row: View>: V
                 // Lazy: only the rows that can be seen are made and measured.
                 LazyVStack(alignment: .leading, spacing: 0) {
                     note
-                    ForEach(candidates, id: \.name) { candidate in
+                    ForEach(candidates, id: \.spelling) { candidate in
                         Button {
                             take(candidate.name)
                         } label: {
@@ -154,8 +161,8 @@ public struct SlashCandidatesView<Choice: SlashChoice, Note: View, Row: View>: V
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .background(candidate.name == markedName ? AnyShapeStyle(style.accent.opacity(0.18)) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 6))
-                        .id(candidate.name)
+                        .background(candidate.spelling == markedName ? AnyShapeStyle(style.accent.opacity(0.18)) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 6))
+                        .id(candidate.spelling)
                     }
                 }
                 .padding(4)
@@ -172,4 +179,9 @@ public struct SlashCandidatesView<Choice: SlashChoice, Note: View, Row: View>: V
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
     }
+}
+
+extension SlashChoice {
+    /// The name as a key that tells two spellings of one letter apart.
+    var spelling: Spelled { Spelled(name) }
 }

@@ -24,15 +24,16 @@ public struct MarkdownText: View {
     /// whose links lead where each of them says.
     @MainActor private static var read: [Spelled: [Markdown.Block]] = [:]
 
-    @MainActor private static func blocks(_ text: String, keep: Bool) -> [Markdown.Block] {
+    @MainActor private static func blocks(_ text: String, keep: Bool, room: Int = 500) -> [Markdown.Block] {
         let key = Spelled(text)
         if let known = read[key] { return known }
         let blocks = Markdown.blocks(text)
         // The chunk a message is still being written into is a new text with each piece
         // that arrives, and is never read as it was again: it is not kept.
         guard keep else { return blocks }
-        // Kept small: what the screens show now, not every message ever drawn.
-        if read.count >= 500 { read.removeAll(keepingCapacity: true) }
+        // Kept small: what the screens show now, not every message ever drawn. `room` is
+        // more than one message's chunks, or a long one would be read whole for every piece.
+        if read.count >= room { read.removeAll(keepingCapacity: true) }
         read[key] = blocks
         return blocks
     }
@@ -41,7 +42,8 @@ public struct MarkdownText: View {
         let blocks: [Markdown.Block] = if writing {
             {
                 let chunks = Markdown.chunks(text)
-                return chunks.indices.flatMap { Self.blocks(chunks[$0], keep: $0 < chunks.count - 1) }
+                let room = max(500, chunks.count * 2)
+                return chunks.indices.flatMap { Self.blocks(chunks[$0], keep: $0 < chunks.count - 1, room: room) }
             }()
         } else {
             Self.blocks(text, keep: true)

@@ -168,7 +168,7 @@ user's message) the font and the line height of a message.
 ## Trying it
 
 ```sh
-swift test                      # BengAIChatCore
+swift test                      # what needs no window: BengAIChatCore, and the mark and keys of the candidates
 ./Checks/nested-scroll.sh       # macOS: scrolls a real window for a few seconds
 cd Demo && xcodegen generate    # a small app that shows the parts with a made-up conversation
 ```

@@ -14,6 +14,12 @@ import SwiftUI
 /// One row of a conversation as the list draws it: a message, a mark between messages, a
 /// part of something that opens. What a row is and how it looks is the app's; the list needs
 /// only this of it. A row whose value changed is drawn again and measured again.
+///
+/// A row is a value: the list keeps the rows it was given and compares the next ones with
+/// them, so a type whose instances change in place (a class) would always be found the same.
+/// What a row draws beyond its value (a model it reads) must tell SwiftUI of its changes
+/// itself, as an observable object does: on iOS a row is asked for again only when its value
+/// or the style changed.
 public protocol ConversationRowValue: Equatable, Identifiable, SendableMetatype where ID == String {
     /// Whether the row, while in sight, keeps the conversation still around it: rows that come
     /// in above it leave it where it is. A message does. What stands above the messages (the
@@ -87,7 +93,7 @@ public struct ConversationList<Row: ConversationRowValue, RowView: View>: View {
 
     public var body: some View {
         GeometryReader { proxy in
-            Platform(rows: rows.map(ListedRow.init), insets: proxy.safeAreaInsets, metrics: style.conversation, sends: sends, onNearBeginning: onNearBeginning, onNear: onNear) { listed in
+            Platform(rows: rows.map(ListedRow.init), insets: proxy.safeAreaInsets, style: style, sends: sends, onNearBeginning: onNearBeginning, onNear: onNear) { listed in
                 // `.id` keeps a row's own state (what it opened inside) from going to another
                 // row that comes to be drawn in the same place.
                 AnyView(

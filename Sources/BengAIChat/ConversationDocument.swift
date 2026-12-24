@@ -12,7 +12,8 @@ struct ConversationDocument: NSViewRepresentable {
     let rows: [ListedRow]
     /// What covers the list's ends: the toolbar above, the field and what else stands below.
     let insets: EdgeInsets
-    let metrics: ConversationMetrics
+    /// The look the rows are drawn in.
+    let style: ChatStyle
     let sends: Int
     let onNearBeginning: (() -> Void)?
     let onNear: (String) -> Void
@@ -27,7 +28,7 @@ struct ConversationDocument: NSViewRepresentable {
     func updateNSView(_ view: ConversationScrollView, context: Context) {
         view.older = onNearBeginning
         view.near = onNear
-        view.update(rows: rows, insets: insets, metrics: metrics, sends: sends, row: row)
+        view.update(rows: rows, insets: insets, metrics: style.conversation, sends: sends, row: row)
     }
 }
 
@@ -227,6 +228,11 @@ final class ConversationScrollView: NSScrollView {
         if width != rowWidth {
             rowWidth = width
             column.set(width: Double(width))
+            // The estimates are of the new width too: left as they were, the rows not yet
+            // measured would change their heights with the next change of the rows, and what
+            // is in sight would move with them.
+            let estimates = rows.mapValues { $0.estimatedHeight(width: Double(width)) }
+            column.set(ids: column.ids) { estimates[$0] ?? 40 }
             for (id, host) in placed {
                 if let current = rows[id] { host.rootView = content(current) }
             }

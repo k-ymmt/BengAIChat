@@ -70,6 +70,8 @@ private struct NestedScrollRepresentable<Content: View>: NSViewRepresentable {
 
     func updateNSView(_ view: NestedScrollView, context: Context) {
         if view.scrollerStyle != scrollerStyle { view.scrollerStyle = scrollerStyle }
+        // A limit that came or went since the view was made.
+        view.vertical = maxHeight != nil
         view.show(AnyView(shown(context)))
     }
 
@@ -106,7 +108,14 @@ private struct NestedScrollRepresentable<Content: View>: NSViewRepresentable {
 final class NestedScrollView: NSScrollView {
     private let host = NSHostingView(rootView: AnyView(EmptyView()))
     private var taker = ScrollTaker()
-    private let vertical: Bool
+    /// Whether it scrolls up and down too: it does while its content has a limit to its height.
+    var vertical: Bool {
+        didSet {
+            guard vertical != oldValue else { return }
+            hasVerticalScroller = vertical
+            needsLayout = true
+        }
+    }
 
     /// The app's scroll gestures, counted from every scroll event before a view is given it
     /// (`ScrollTaker`): a view is given only the events that come while the pointer is over it.
