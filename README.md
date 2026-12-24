@@ -87,9 +87,23 @@ MarkdownText(text: writing, writing: true)   // read chunk by chunk as it grows
 ```
 
 Headings, paragraphs, lists, task boxes, quotes, code, tables and rules. Raw HTML is kept as
-the text it is. A code block and a table scroll inside the message (`NestedScroll`) and hand a
-scroll they cannot take on to the conversation: on macOS SwiftUI's own `ScrollView` would keep
-it. `CodeBlock` and `NestedScroll` can be used on their own.
+the text it is, and a line break inside a paragraph stays a line break. A code block and a
+table scroll inside the message (`NestedScroll`) and hand a scroll they cannot take on to the
+conversation: on macOS SwiftUI's own `ScrollView` would keep it. `CodeBlock` and `NestedScroll`
+can be used on their own.
+
+A text is read by Markdown's own rules (GitHub's dialect) unless the app says otherwise with
+`Markdown.Reading`, which it gives with the style and which reaches every `MarkdownText` below:
+
+```swift
+ContentView()
+    .chatStyle(ChatStyle(reading: Markdown.Reading(
+        links: .web,                 // only links to the web stay links; a path is left as its words
+        strongWhereverMarked: true   // `これは**「港」**の話`: strong, though Markdown's rule leaves the marks
+    )))
+```
+
+`Markdown.blocks(_:reading:)` gives the same blocks without a view, for a model or a test.
 
 The text can be selected. Put no accessibility label on a `MarkdownText` itself: label a
 group around it (`.accessibilityElement(children: .contain)`).
@@ -104,16 +118,22 @@ MessageEditor(
     returnKey: .sends,                              // or .breaksLine (macOS)
     onChange: { text, caret in model.edit(text, caret: caret) },
     onCaret: { model.move(caret: $0) },
-    onKey: { key in key.act(on: shown, mark: $mark, take: model.take, close: model.close) },
+    // The candidates as they are now, while any are shown: what is shown is a frame behind.
+    onKey: { key in key.act(on: shown != nil ? model.candidates : nil, mark: $mark, take: model.take, close: model.close) },
     onFocus: { focused = $0 },
     onSubmit: model.send
 )
 ```
 
 It grows with its text between `lines.lowerBound` and `lines.upperBound` lines (one to six
-unless told otherwise) and holds no text of its own. An input method's conversion is left
-alone: a Return that confirms one neither sends nor breaks the line, and on iOS a conversion in
-progress is confirmed before a text of the app's (a candidate taken) is put in.
+unless told otherwise), at whatever width it is given, and holds no text of its own. An input
+method's conversion is left alone: a Return that confirms one neither sends nor breaks the
+line. Only a text or a caret of the app's own (a candidate taken) ends one: it is confirmed,
+as its letters stand, before the app's text is put in.
+
+Keep the caret as the field tells it, from `onChange` and from `onCaret`, also in an app that
+offers no candidates: a `caret` that is not the one the field told last is taken for the
+app's own, and the field's caret is put there.
 
 On the Mac, Return sends and Shift+Return breaks the line, or Return breaks the line and the
 app sends by a key of its own (`returnKey`). On iOS Return breaks the line and a button of the
@@ -131,7 +151,7 @@ struct Command: SlashCandidate, Equatable { let name: String; var aliases: [Stri
 // In the model:
 var completion = SlashCompletion()
 var candidates: [SlashMatch<Command>]? {
-    completion.typing(text: draft).map { SlashCompletion.matches(commands, query: $0.query) }
+    completion.typing(text: draft).map { SlashCompletion.matches(commands, for: $0) }
 }
 func edit(_ text: String, caret: Int) { completion.edited(before: draft, after: text, caret: caret); draft = text }
 func take(_ name: String) { if let text = completion.take(name, text: draft) { draft = text } }
@@ -142,8 +162,13 @@ SlashCandidatesView(candidates: shown, marked: mark.index(in: shown), accessibil
 }
 ```
 
+A candidate whose name is the word typed is `exact`, and Return is then the field's (it sends
+`/name` as it stands), unless the word goes on after the caret: there Return takes the
+candidate, as Tab does.
+
 `showing(_:in:now:)` shows the candidates a frame after the field changed, so that the field
-never waits for them; `SlashMark`, `SlashKey.act` and `forgetting(_:with:)` are the mark and the
+never waits for them: hand the keys the model's candidates as they are now, as above, not the
+ones shown; `SlashMark`, `SlashKey.act` and `forgetting(_:with:)` are the mark and the
 keys (Up, Down, Tab, Return, Escape on the Mac). `CaretTracked` gives a SwiftUI `TextEditor` or
 `TextField` the same caret, for a field other than `MessageEditor`.
 
@@ -161,14 +186,14 @@ ContentView()
 ```
 
 Colours, the font, size and line height of a message's text, the fonts of headings and of code,
-the room around the conversation's rows, and the words read aloud. What an app does not give is
-close to what the system draws by itself. `messageText()` gives any text of the app's own (the
+how Markdown is read (`reading`, above), the room around the conversation's rows, and the words
+read aloud. What an app does not give is close to what the system draws by itself. `messageText()` gives any text of the app's own (the
 user's message) the font and the line height of a message.
 
 ## Trying it
 
 ```sh
-swift test                      # what needs no window: BengAIChatCore, and the mark and keys of the candidates
+swift test                      # BengAIChatCore, the mark and keys of the candidates, and on macOS the field in a window that is never shown
 ./Checks/nested-scroll.sh       # macOS: scrolls a real window for a few seconds
 cd Demo && xcodegen generate    # a small app that shows the parts with a made-up conversation
 ```

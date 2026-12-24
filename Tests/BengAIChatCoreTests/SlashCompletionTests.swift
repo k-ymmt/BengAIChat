@@ -22,7 +22,7 @@ struct SlashCompletionTests {
 
     /// The names offered for the name being typed in `text`, nil while none is typed or its candidates are closed.
     private func names(_ text: String, _ completion: SlashCompletion? = nil) -> [String]? {
-        (completion ?? SlashCompletion(text: text)).typing(text: text).map { SlashCompletion.matches(offered, query: $0.query).map(\.candidate.name) }
+        (completion ?? SlashCompletion(text: text)).typing(text: text).map { SlashCompletion.matches(offered, for: $0).map(\.candidate.name) }
     }
 
     @Test("the name being typed is the word the caret stands in, when it begins with a slash at the head or after a space or a line break")
@@ -58,11 +58,43 @@ struct SlashCompletionTests {
         #expect(names("/COM") == ["compact"])
         #expect(names("/zzz") == [])
         #expect(names("run /simp") == ["simplify"])
-        #expect(SlashCompletion.matches(offered, query: "review").map(\.exact) == [true, false])
+        #expect(SlashCompletion.matches(offered, for: SlashName(at: 0, query: "review")).map(\.exact) == [true, false])
         // Only a name written letter for letter is exact.
-        let capital = SlashCompletion.matches(offered, query: "Clear")
+        let capital = SlashCompletion.matches(offered, for: SlashName(at: 0, query: "Clear"))
         #expect(capital.map(\.candidate.name) == ["clear"])
         #expect(capital.map(\.exact) == [false])
+    }
+
+    @Test("a name is exact only when the word ends at the caret: while more of the word stands after it, there is something to take")
+    func exactness() throws {
+        /// The names offered with the caret at `caret` in `text`, and whether each is exact.
+        func offeredAt(_ text: String, _ caret: Int) throws -> [String: Bool] {
+            let name = try #require(SlashCompletion.typed(text, caret: caret))
+            return Dictionary(uniqueKeysWithValues: SlashCompletion.matches(offered, for: name).map { ($0.candidate.name, $0.exact) })
+        }
+        // The whole word is the name: at its end, before a space, before a line break.
+        #expect(try offeredAt("/clear", 6) == ["clear": true])
+        #expect(try offeredAt("/clear now", 6) == ["clear": true])
+        #expect(try offeredAt("/clear\nnow", 6) == ["clear": true])
+        #expect(try offeredAt("/clear　now", 6) == ["clear": true])
+        // The word goes on after the caret: what was typed is the name, the word is not.
+        #expect(try offeredAt("/clearXX", 6) == ["clear": false])
+        #expect(try offeredAt("/clear/x", 6) == ["clear": false])
+        // By another name too.
+        #expect(try offeredAt("/reset", 6) == ["clear": true])
+        #expect(try offeredAt("/resetXX", 6) == ["clear": false])
+        #expect(SlashCompletion.typed("/clearXX", caret: 6) == SlashName(at: 0, query: "clear", continues: true))
+        #expect(SlashCompletion.typed("run /clear now", caret: 10) == SlashName(at: 4, query: "clear", continues: false))
+        // Two spellings of one letter are two names, to what is offered and to the name itself.
+        let composed = try #require(SlashCompletion.typed("/caf\u{E9}", caret: 5))
+        let decomposed = try #require(SlashCompletion.typed("/cafe\u{301}", caret: 6))
+        #expect(composed != decomposed)
+        #expect(composed == SlashName(at: 0, query: "caf\u{E9}"))
+        // Taking it puts the name in the place of the whole word.
+        var completion = SlashCompletion()
+        completion.moved(text: "/clearXX now", caret: 6)
+        #expect(completion.take("clear", text: "/clearXX now") == "/clear now")
+        #expect(completion.caret == 7)
     }
 
     @Test("the caret is where the field says, or where what changed ends when it does not")

@@ -1,6 +1,7 @@
-// How the parts look: the colours, the text of a message, the room around the rows of a
-// conversation, and the words read aloud. An app gives one with `chatStyle(_:)`; what it does
-// not give is close to what the system draws by itself.
+// How the parts look: the colours, the text of a message and how it is read as Markdown, the
+// room around the rows of a conversation, and the words read aloud. An app gives one with
+// `chatStyle(_:)`; what it does not give is close to what the system draws by itself.
+import BengAIChatCore
 import SwiftUI
 
 /// The look of the parts of a chat. A value: the parts are drawn again when it changes.
@@ -32,6 +33,9 @@ public struct ChatStyle: Equatable, Sendable {
     public var messageCodeFont: Font
     /// The fonts of headings, the first level first. A deeper level than there are fonts takes the last.
     public var headingFonts: [Font]
+    /// How a message's text is read as Markdown where the app wants something other than
+    /// Markdown's own rules: which links stay links, and strong words beside letters.
+    public var reading: Markdown.Reading
 
     // MARK: The conversation
 
@@ -55,6 +59,7 @@ public struct ChatStyle: Equatable, Sendable {
         messageLineHeight: CGFloat? = nil,
         messageCodeFont: Font = .callout.monospaced(),
         headingFonts: [Font] = ChatStyle.systemHeadingFonts,
+        reading: Markdown.Reading = Markdown.Reading(),
         conversation: ConversationMetrics = ConversationMetrics(),
         taskDoneLabel: String = "Done",
         taskOpenLabel: String = "Not done"
@@ -69,6 +74,7 @@ public struct ChatStyle: Equatable, Sendable {
         self.messageLineHeight = messageLineHeight
         self.messageCodeFont = messageCodeFont
         self.headingFonts = headingFonts
+        self.reading = reading
         self.conversation = conversation
         self.taskDoneLabel = taskDoneLabel
         self.taskOpenLabel = taskOpenLabel

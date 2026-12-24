@@ -62,7 +62,7 @@ final class DemoChat {
 
     /// The candidates for the name being typed, nil while none is typed or they were closed.
     var candidates: [SlashMatch<DemoCommand>]? {
-        completion.typing(text: draft).map { SlashCompletion.matches(commands, query: $0.query) }
+        completion.typing(text: draft).map { SlashCompletion.matches(commands, for: $0) }
     }
 
     func edit(_ text: String, caret: Int) {

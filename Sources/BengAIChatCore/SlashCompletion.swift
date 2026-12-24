@@ -23,15 +23,38 @@ public protocol SlashCandidate {
 public protocol SlashChoice {
     /// The name without the slash.
     var name: String { get }
-    /// What was typed is this one's name already, letter for letter: there is nothing left to take.
+    /// The word being typed is this one's name already, letter for letter, and ends at the
+    /// caret: there is nothing left to take.
     var exact: Bool { get }
+}
+
+/// The name being typed in a field: the word the caret stands in, when it begins with a slash.
+public struct SlashName: Equatable, Sendable {
+    /// Where its slash is in the text.
+    public var at: Int
+    /// What was typed after the slash, up to the caret.
+    public var query: String
+    /// The word goes on after the caret: taking a candidate puts it in the place of all of it.
+    public var continues: Bool
+
+    public init(at: Int, query: String, continues: Bool = false) {
+        self.at = at
+        self.query = query
+        self.continues = continues
+    }
+
+    /// The same name only as it is spelled: two spellings of one letter are two names, as
+    /// they are to `SlashCompletion.matches`.
+    public static func == (a: SlashName, b: SlashName) -> Bool {
+        a.at == b.at && a.continues == b.continues && Spelled(a.query) == Spelled(b.query)
+    }
 }
 
 /// A candidate offered for what was typed.
 public struct SlashMatch<Candidate> {
     public var candidate: Candidate
-    /// What was typed is this one's name or one of its other names, letter for letter: there
-    /// is nothing left to take.
+    /// The word being typed is this one's name or one of its other names, letter for letter,
+    /// and ends at the caret: there is nothing left to take.
     public var exact: Bool
 
     public init(candidate: Candidate, exact: Bool) {
@@ -70,24 +93,24 @@ public struct SlashCompletion: Equatable, Sendable {
     }
 
     /// The name the caret stands in: the word up to the caret, when it begins with a
-    /// slash and has no other slash in it (a path is no name). `at` is where its slash is.
-    public static func typed(_ text: String, caret: Int) -> (at: Int, query: String)? {
+    /// slash and has no other slash in it (a path is no name).
+    public static func typed(_ text: String, caret: Int) -> SlashName? {
         typed(Array(text.utf16), caret)
     }
 
-    private static func typed(_ units: [UInt16], _ caret: Int) -> (at: Int, query: String)? {
+    private static func typed(_ units: [UInt16], _ caret: Int) -> SlashName? {
         guard caret >= 1, caret <= units.count else { return nil }
         var at = caret
         while at > 0, !isSpace(units[at - 1]) { at -= 1 }
         guard at != caret, units[at] == slash else { return nil }
         let query = units[(at + 1)..<caret]
         guard !query.contains(slash) else { return nil }
-        return (at, String(decoding: query, as: UTF16.self))
+        return SlashName(at: at, query: String(decoding: query, as: UTF16.self), continues: caret < units.count && !isSpace(units[caret]))
     }
 
     /// The name being typed in a field that holds `text`, with the caret where it stands. Nil
     /// while none is typed, and while the user has closed the candidates of this one.
-    public func typing(text: String) -> (at: Int, query: String)? {
+    public func typing(text: String) -> SlashName? {
         guard let name = Self.typed(text, caret: caret), name.at != closedAt else { return nil }
         return name
     }
@@ -135,20 +158,22 @@ public struct SlashCompletion: Equatable, Sendable {
 
     // MARK: What is offered
 
-    /// The candidates for what was typed: the ones named so, then the ones whose name or other
-    /// name begins with it, then the ones whose name has it inside, each in the order given.
-    /// Letters match whatever their case, but for the first group.
-    public static func matches<Candidate: SlashCandidate>(_ candidates: [Candidate], query: String) -> [SlashMatch<Candidate>] {
+    /// The candidates for the name being typed: the ones named as what was typed, then the
+    /// ones whose name or other name begins with it, then the ones whose name has it inside,
+    /// each in the order given. Letters match whatever their case, but for the first group.
+    /// One of the first group is `exact` unless the word goes on after the caret: then what
+    /// was typed is not all of the word, and taking the candidate changes the text.
+    public static func matches<Candidate: SlashCandidate>(_ candidates: [Candidate], for name: SlashName) -> [SlashMatch<Candidate>] {
         // Unit for unit: two spellings of one letter are two names.
-        let typed = Array(query.utf16)
-        let low = Array(query.lowercased().utf16)
+        let typed = Array(name.query.utf16)
+        let low = Array(name.query.lowercased().utf16)
         var exact: [SlashMatch<Candidate>] = []
         var begins: [SlashMatch<Candidate>] = []
         var inside: [SlashMatch<Candidate>] = []
         for candidate in candidates {
             let names = [candidate.name] + candidate.aliases
             if names.contains(where: { Array($0.utf16) == typed }) {
-                exact.append(SlashMatch(candidate: candidate, exact: true))
+                exact.append(SlashMatch(candidate: candidate, exact: !name.continues))
             } else if names.contains(where: { Array($0.lowercased().utf16).starts(with: low) }) {
                 begins.append(SlashMatch(candidate: candidate, exact: false))
             } else if has(Array(candidate.name.lowercased().utf16), low) {

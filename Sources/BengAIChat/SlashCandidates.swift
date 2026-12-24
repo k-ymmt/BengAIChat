@@ -3,9 +3,9 @@
 // the keys, which candidate is marked, and the scrolling are here.
 //
 // On the Mac, while candidates are shown: Up and Down mark one, Tab and Return take the
-// marked one into the text, and Escape closes them. Return is left to the field when what
-// was typed is already the marked one's name: there is nothing to take. On iOS a candidate
-// is taken by touching it.
+// marked one into the text, and Escape closes them. Return is left to the field when the
+// word being typed is already the marked one's name (`exact`): there is nothing to take. On
+// iOS a candidate is taken by touching it.
 //
 // The field never waits for the candidates: what was typed is drawn first, and the
 // candidates a moment later (`showing`), and only the candidates that can be seen are made
@@ -19,8 +19,8 @@ public enum SlashKey: Sendable {
 
     /// What the key does while `candidates` are shown; nil while none are, not even an empty
     /// list of them. Up and Down move `mark`, Tab and Return take the marked one (Return not
-    /// when what was typed is its name already), Escape closes them. False when the key is
-    /// the field's own.
+    /// when the word being typed is its name already), Escape closes them. False when the
+    /// key is the field's own.
     @MainActor
     public func act(on candidates: [some SlashChoice]?, mark: Binding<SlashMark>, take: (String) -> Void, close: () -> Void) -> Bool {
         guard let candidates else { return false }

@@ -94,6 +94,43 @@ struct MarkdownTests {
         ])
     }
 
+    @Test("take no box where its letters were written to be shown: after a backslash, as an entity, in strong words, in a link")
+    func shownBoxes() {
+        let text = """
+        - \\[x\\] escaped
+        - \\[ ] half escaped
+        - [x\\] escaped at its end
+        - &#91;x] an entity
+        - **[x]** strong
+        - [[x] a link](https://example.com)
+        - [x] a task
+        1. [ ] a numbered task
+        > - [X] 引用の中の task
+        """
+        #expect(outline(Markdown.blocks(text)) == [
+            "- ", "  p [x] escaped",
+            "- ", "  p [ ] half escaped",
+            "- ", "  p [x] escaped at its end",
+            "- ", "  p [x] an entity",
+            "- ", "  p [x] strong",
+            "- ", "  p [x] a link",
+            "- [x] ", "  p a task",
+            "1. [ ] ", "  p a numbered task",
+            "quote", "  - [x] ", "    p 引用の中の task",
+        ])
+    }
+
+    @Test("hand on a task's words as they are read without a box: nothing of where they were written stays on them")
+    func boxWords() throws {
+        guard case .list(let tasks) = try #require(Markdown.blocks("- [x] 済み **太字** と [先](https://example.com)").first),
+              case .list(let plain) = try #require(Markdown.blocks("- 済み **太字** と [先](https://example.com)").first) else {
+            Issue.record("not lists")
+            return
+        }
+        #expect(tasks.items.first?.checked == true)
+        #expect(tasks.items.first?.blocks == plain.items.first?.blocks)
+    }
+
     @Test("read a table with its alignments, an empty cell left empty")
     func table() throws {
         let text = """
@@ -111,6 +148,17 @@ struct MarkdownTests {
         #expect(table.header.map(words) == ["名前", "値", "備考"])
         #expect(table.rows.map { $0.map(words) } == [["a", "1", ""], ["b", "2", "ok"]])
         #expect(table.rows[0][1].runs.first?.inlinePresentationIntent == .stronglyEmphasized)
+    }
+
+    @Test("keep a row with nothing in its cells, among the others in their places")
+    func emptyRows() throws {
+        let blocks = Markdown.blocks("| | |\n| --- | --- |\n| 一 | あ |\n| | |\n| | |\n| 三 | う |")
+        guard case .table(let table) = try #require(blocks.first) else {
+            Issue.record("not a table: \(blocks)")
+            return
+        }
+        #expect(table.header.map(words) == ["", ""])
+        #expect(table.rows.map { $0.map(words) } == [["一", "あ"], ["", ""], ["", ""], ["三", "う"]])
     }
 
     @Test("keep inline Markdown and links, and a picture as a link to it")
@@ -151,6 +199,32 @@ struct MarkdownTests {
         // A marker set in four spaces more than the fence that opened the block is code, not its end; up to three more ends it.
         ("~~~text\nexample\n    ~~~\n\n# still code\n~~~\n\n後", ["~~~text\nexample\n    ~~~\n\n# still code\n~~~\n\n", "後"]),
         ("1. item\n   ```\n   a\n\n      ```\n\n後", ["1. item\n   ```\n   a\n\n      ```\n\n", "後"]),
+        // A block set in up to three columns closes on a line set in no more than three: four is code.
+        ("   ```\ncode\n    ```\n\nstill code\n   ```\n\n後", ["   ```\ncode\n    ```\n\nstill code\n   ```\n\n", "後"]),
+        ("```\na\n\nb\n   ```\n\n後", ["```\na\n\nb\n   ```\n\n", "後"]),
+        // A block of a list item closes on a line set in at most three columns from the item's words, wherever its own fence stood.
+        ("- a\n  - b\n    ```\n    x\n\n    y\n       ```\n\n後", ["- a\n  - b\n    ```\n    x\n\n    y\n       ```\n\n", "後"]),
+        ("- a\n     ```\n  x\n      ```\n\n  y\n  ```\n\n後", ["- a\n     ```\n  x\n      ```\n\n  y\n  ```\n\n", "後"]),
+        // A block that opens on the line of an item's marker.
+        ("- ```sh\n  ls\n  ```\n\ntext\n\n```\na\n\nb\n```\n\n後", ["- ```sh\n  ls\n  ```\n\n", "text\n\n", "```\na\n\nb\n```\n\n", "後"]),
+        // A line left of the item ends the item, and its code with it.
+        ("- item\n  ```\n  code\ntext\n\n```\na\n\nb\n```\n\n後", ["- item\n  ```\n  code\ntext\n\n", "```\na\n\nb\n```\n\n", "後"]),
+        // Text that goes on set in less than its item leaves the item open.
+        ("- item\nlazy\n  ```\n  a\n\n  b\n     ```\n\n後", ["- item\nlazy\n  ```\n  a\n\n  b\n     ```\n\n", "後"]),
+        // Code in a line of text is no fence.
+        ("```a``` と\n\n次\n\n```\nx\n\ny\n```\n\n後", ["```a``` と\n\n", "次\n\n", "```\nx\n\ny\n```\n\n", "後"]),
+        // A rule is no list item, and a number other than 1 breaks off no text.
+        ("- - -\n    ```\n\nx", ["- - -\n    ```\n\n", "x"]),
+        ("text\n2. x\n   ```\n   a\n\n   b\n```\n\n後", ["text\n2. x\n   ```\n   a\n\n   b\n```\n\n", "後"]),
+        // A table is no text: an item of any number breaks it off, and its code is the item's.
+        ("| A | B |\n| --- | --- |\n| a | b |\n2. example\n    ```swift\n    a\n\n    b\n    ```\n\n後", ["| A | B |\n| --- | --- |\n| a | b |\n2. example\n    ```swift\n    a\n\n    b\n    ```\n\n", "後"]),
+        // No line goes on with a table from outside its item: the item is over, and the fence is the text's own.
+        ("- a | b\n  -|-\nx\n     ```\n\ny", ["- a | b\n  -|-\nx\n     ```\n\n", "y"]),
+        ("- a | b\n  c\nx\n     ```\n\ny\n  ```", ["- a | b\n  c\nx\n     ```\n\ny\n  ```"]),
+        // Text whose line under a header named another number of cells is text for good.
+        ("t\n| --- | --- |\n--- | ---\n2. x\n    ```\n    a\n\n    b", ["t\n| --- | --- |\n--- | ---\n2. x\n    ```\n    a\n\n", "    b"]),
+        // An item whose words begin after a tab.
+        ("-\titem\n\n\t```\n\ta\n\n\tb\n\t```\n\n後", ["-\titem\n\n", "\t```\n\ta\n\n\tb\n\t```\n\n", "後"]),
         // Lines that end in a carriage return and a line feed, among others that do not.
         ("```\r\na\r\n\r\nb\n```\r\n\r\n後", ["```\r\na\r\n\r\nb\n```\r\n\r\n", "後"]),
         ("一\r\n\r\n二", ["一\r\n\r\n", "二"]),
@@ -161,5 +235,88 @@ struct MarkdownTests {
     func chunks(text: String, chunks: [String]) {
         #expect(Markdown.chunks(text) == chunks)
         #expect(Markdown.chunks(text).joined() == text)
+    }
+
+    @Test("a line of many markers is read once, not once for each of them")
+    func chunksOfManyMarkers() {
+        let text = String(repeating: "- ", count: 100_000) + "x\n\n" + String(repeating: "* ", count: 100_000) + "*\n\n後"
+        let clock = ContinuousClock()
+        var chunks: [String] = []
+        let taken = clock.measure { chunks = Markdown.chunks(text) }
+        #expect(chunks.count == 3)
+        #expect(taken < .seconds(5))
+    }
+
+    /// Numbers that are the same in every run.
+    private struct Numbers {
+        var state: UInt64
+        mutating func next(_ below: Int) -> Int {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return Int((z ^ (z >> 31)) % UInt64(below))
+        }
+        mutating func one<Element>(of elements: [Element]) -> Element { elements[next(elements.count)] }
+    }
+
+    /// The lines a fenced block takes up in `text` as Foundation reads it, the first being 1,
+    /// from the line of its fence through its last. Code that is set in rather than fenced is
+    /// left out: a blank line in it may cut a chunk.
+    private func fencedBlocks(_ text: String) throws -> [ClosedRange<Int>] {
+        var options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
+        options.appliesSourcePositionAttributes = true
+        let parsed = try AttributedString(markdown: text, options: options)
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var blocks: [Int: (lines: ClosedRange<Int>, fenced: Bool)] = [:]
+        for run in parsed.runs {
+            guard let block = run.presentationIntent?.components.first(where: { if case .codeBlock = $0.kind { true } else { false } }),
+                  let position = run.markdownSourcePosition else { continue }
+            let written = String(decoding: Array(lines[position.startLine - 1].utf8).dropFirst(position.startColumn - 1), as: UTF8.self)
+            // Code that is set in begins with its own first line; a fenced block begins with its fence, which is not in the code.
+            let fenced = (written.hasPrefix("```") || written.hasPrefix("~~~")) && !String(parsed[run.range].characters).hasPrefix(written + "\n")
+            let before = blocks[block.identity]
+            blocks[block.identity] = (min(before?.lines.lowerBound ?? .max, position.startLine)...max(before?.lines.upperBound ?? 0, position.endLine), fenced || before?.fenced == true)
+        }
+        return blocks.values.filter(\.fenced).map(\.lines)
+    }
+
+    @Test("never cut inside a fenced block as Markdown reads the whole text: lists, fences and text set in every which way")
+    func chunksKeepFencedBlocksWhole() throws {
+        // More rounds, from another number, when asked: `FUZZ_ROUNDS=200000 FUZZ_SEED=7 swift test`.
+        let asked = ProcessInfo.processInfo.environment
+        var numbers = Numbers(state: asked["FUZZ_SEED"].flatMap { UInt64($0) } ?? 2026)
+        let rounds = asked["FUZZ_ROUNDS"].flatMap { Int($0) } ?? 4000
+        let markers = ["- ", "* ", "+ ", "1. ", "2) ", "10. ", "-   ", "-      ", "-\t", "-"]
+        let fences = ["```", "~~~", "````", "```sh", "``` `x`", "~~~ ~"]
+        let tables = ["| a | b |", "| --- | --- |", "a | b", "--- | ---", ":-", "-|-", "- | -", "| - |", "| a |", "|---|:-:|", "x | y | z", "a \\| b", "> | a | b |", "> | - | - |", "> a | b", "- a | b", "1. | a |"]
+        for _ in 0..<rounds {
+            var lines: [String] = []
+            for index in 0..<(4 + numbers.next(12)) {
+                let indent = String(repeating: " ", count: numbers.next(9))
+                switch numbers.next(12) {
+                case 10, 11: lines.append(indent + numbers.one(of: tables))
+                case 0, 1: lines.append("")
+                case 2, 3: lines.append(indent + "t\(index)")
+                case 4, 5, 6: lines.append(indent + numbers.one(of: fences))
+                case 7: lines.append(indent + numbers.one(of: markers) + numbers.one(of: ["t\(index)", "```", "~~~", "", "- t\(index)"]))
+                case 8: lines.append(indent + numbers.one(of: markers) + "t\(index)")
+                default: lines.append(indent + numbers.one(of: ["> t\(index)", "> ```", "---", "- - -", "# h\(index)", "\tt\(index)", "\t```"]))
+                }
+            }
+            let text = lines.joined(separator: "\n")
+            let chunks = Markdown.chunks(text)
+            #expect(chunks.joined() == text)
+            let blocks = try fencedBlocks(text)
+            var line = 0
+            for chunk in chunks.dropLast() {
+                // The chunk ends with line `line`, and the next begins with the one after it.
+                line += chunk.count(where: { $0 == "\n" })
+                if let cut = blocks.first(where: { $0.lowerBound <= line && line < $0.upperBound }) {
+                    Issue.record("a chunk ends with line \(line), inside the fenced block of lines \(cut): \(text.debugDescription)")
+                    return
+                }
+            }
+        }
     }
 }

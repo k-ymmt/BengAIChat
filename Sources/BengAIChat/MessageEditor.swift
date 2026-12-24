@@ -13,8 +13,13 @@ import SwiftUI
 /// when the app moved it itself, which is after a candidate was taken into the text.
 ///
 /// An input method's conversion is left alone: a Return that confirms one neither sends nor
-/// breaks the line, no key is asked of `onKey` while one is in progress, and on iOS one in
-/// progress is confirmed, as its letters stand, before a text of the app's is put in.
+/// breaks the line, and no key is asked of `onKey` while one is in progress. Only a text or
+/// a caret of the app's own ends one: it is confirmed, as its letters stand, before the
+/// app's text is put in. A caret of the app's alone keeps the letters where they are.
+///
+/// The app keeps the caret as the field tells it, from `onChange` and from `onCaret`: a
+/// `caret` that is not the one the field told last is taken for the app's own, and the
+/// field's caret is put there.
 ///
 /// On the Mac the keys the candidates take are asked of `onKey` first, and Return does what
 /// `returnKey` says. On iOS no key is asked and Return always breaks the line: a candidate
@@ -115,9 +120,13 @@ public struct MessageEditor: View {
 /// conversion is over.
 ///
 /// It tells its text with where the caret stands in it, counted in UTF-16 code units as
-/// AppKit counts, and the caret alone when only that moved; it puts the caret where the
-/// model says when the two differ, which is after a candidate was taken. The keys the
-/// candidates take (`SlashCandidates.swift`) are asked of `onKey` first.
+/// AppKit counts, and the caret alone when only that moved (not while a conversion is in
+/// progress: the caret is then the input method's). It takes the model's text and caret
+/// when they are not what the field told last or was given last: the model changed them
+/// itself (a candidate taken, a message sent, a draft put back). A conversion in progress
+/// is then confirmed first, as its letters stand, and the input method told to forget it,
+/// or it would put its letters in again, into the model's text, when it confirmed them.
+/// The keys the candidates take (`SlashCandidates.swift`) are asked of `onKey` first.
 private struct MessageField: NSViewRepresentable {
     var text: String
     var caret: Int
@@ -170,38 +179,72 @@ private struct MessageField: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
+        context.coordinator.measure(view)
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        let shown = context.coordinator.parent.textColor
-        context.coordinator.parent = self
+        let coordinator = context.coordinator
+        let shown = coordinator.parent.textColor
+        coordinator.parent = self
         guard let view = scroll.documentView as? NSTextView else { return }
         if shown != textColor { view.textColor = textColor.map { NSColor($0) } ?? .labelColor }
-        // Not while a conversion is in progress: replacing the text would end it.
-        guard !view.hasMarkedText() else { return }
-        // What is put into the field here is the model's own: it is not told back.
-        context.coordinator.applying = true
-        defer { context.coordinator.applying = false }
         // As it is spelled: the caret is counted in the units of the model's text.
-        if Spelled(view.string) != Spelled(text) { view.string = text }
-        let selected = view.selectedRange()
-        let length = (text as NSString).length
-        if selected.length == 0, selected.location != caret, caret <= length {
-            view.setSelectedRange(NSRange(location: caret, length: 0))
-            view.scrollRangeToVisible(NSRange(location: caret, length: 0))
+        let spelled = Spelled(text)
+        // The model holds what the field told it last or was given last: nothing is the
+        // model's own doing. What the field holds beyond that while a conversion is in
+        // progress, letters not yet confirmed and the caret among them, is the input method's.
+        let textIsModels = spelled != coordinator.agreedText
+        guard textIsModels || caret != coordinator.agreedCaret else { return }
+        // The model changed the text (a candidate was taken, a message sent, a draft put
+        // back) or moved the caret itself (a candidate taken where its name already stood).
+        // What it holds is not told back.
+        coordinator.applying = true
+        defer { coordinator.applying = false }
+        if view.hasMarkedText() {
+            // The input method keeps no conversion across a text it did not write: its
+            // letters are confirmed as they stand, and it is told to forget them.
+            view.unmarkText()
+            view.inputContext?.discardMarkedText()
         }
+        if textIsModels {
+            if Spelled(view.string) != spelled { view.string = text }
+            coordinator.agreedText = spelled
+        } else if Spelled(view.string) != spelled {
+            // Only the caret is the model's, and the field holds letters the model was
+            // never told: those of a conversion, confirmed just now. They are the user's
+            // writing and stay, and the model is told them once the views are drawn: by
+            // the run loop's next turn, whatever it is run from.
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated { coordinator.tellText(of: view) }
+            }
+        }
+        // In the place of what was selected too: the model's caret is where the next letter goes.
+        let place = NSRange(location: min(max(caret, 0), (view.string as NSString).length), length: 0)
+        if view.selectedRange() != place { view.setSelectedRange(place) }
+        view.scrollRangeToVisible(place)
+        coordinator.agreedCaret = caret
     }
 
-    /// As high as the text laid out in it, between one line and `lines.upperBound` lines.
-    /// The text is measured at the width the box has now: a width SwiftUI only asks about
-    /// is not put on the view, since nothing would put it back.
+    /// As high as the text laid out at the width SwiftUI offers, between `lines.lowerBound`
+    /// and `lines.upperBound` lines. The width offered is not the width the box has: SwiftUI
+    /// asks before it gives the box a new width, and does not ask again once the box has it.
+    /// So the text is laid out a second time, apart from the view, at the width asked
+    /// about (`Coordinator.height`): a width SwiftUI only asks about is never put on the view,
+    /// since nothing would put it back.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context: Context) -> CGSize? {
         guard let view = scroll.documentView as? NSTextView,
               let layout = view.layoutManager, let container = view.textContainer else { return nil }
-        layout.ensureLayout(for: container)
+        let used: CGFloat
+        if let offered = proposal.width, offered.isFinite, offered > 0 {
+            // What a scroller that keeps room of its own takes from the box stays taken.
+            let scroller = max(0, scroll.frame.width - scroll.contentSize.width)
+            used = context.coordinator.height(of: view, width: offered - scroller - Self.inset.width * 2)
+        } else {
+            layout.ensureLayout(for: container)
+            used = layout.usedRect(for: container).height
+        }
         let line = layout.defaultLineHeight(for: view.font ?? .preferredFont(forTextStyle: .body))
-        let used = layout.usedRect(for: container).height
         let shown = min(max(used, line * CGFloat(lines.lowerBound)), line * CGFloat(lines.upperBound))
         return CGSize(width: proposal.width ?? view.frame.width, height: ceil(shown + Self.inset.height * 2))
     }
@@ -211,20 +254,62 @@ private struct MessageField: NSViewRepresentable {
         var parent: MessageField
         /// The view is being given what the model holds.
         var applying = false
+        /// The text the field told the model last, or was given by it last. A text of the
+        /// model's that is not this one is the model's own doing. Nil until the field was given one.
+        var agreedText: Spelled?
+        /// The caret the field told the model last, or was given by it last.
+        var agreedCaret = 0
+        /// The view's text laid out a second time, in a container of whatever width is asked about.
+        private var measuring: (layout: NSLayoutManager, container: NSTextContainer)?
 
         init(_ parent: MessageField) {
             self.parent = parent
         }
 
+        /// Lays the text of `view` out a second time, apart from the view, so that its height
+        /// at another width can be asked without giving the view that width.
+        func measure(_ view: NSTextView) {
+            guard let storage = view.textStorage else { return }
+            let layout = NSLayoutManager()
+            let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+            container.lineFragmentPadding = view.textContainer?.lineFragmentPadding ?? MessageField.linePadding
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+            measuring = (layout, container)
+        }
+
+        /// How high the text of `view` stands in a container `width` wide.
+        func height(of view: NSTextView, width: CGFloat) -> CGFloat {
+            guard let measuring else { return 0 }
+            // A container changes its width only when asked about another: its layout is kept until then.
+            let width = max(width, 1)
+            if measuring.container.size.width != width {
+                measuring.container.size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+            }
+            measuring.layout.ensureLayout(for: measuring.container)
+            return measuring.layout.usedRect(for: measuring.container).height
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !applying, let view = notification.object as? NSTextView else { return }
-            parent.onChange(view.string, view.selectedRange().location)
+            agreedText = Spelled(view.string)
+            agreedCaret = view.selectedRange().location
+            parent.onChange(view.string, agreedCaret)
+        }
+
+        /// Tells the model the text of `view` where it was not told it yet.
+        func tellText(of view: NSTextView) {
+            guard !applying, Spelled(view.string) != agreedText else { return }
+            agreedText = Spelled(view.string)
+            agreedCaret = view.selectedRange().location
+            parent.onChange(view.string, agreedCaret)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             // While a conversion is in progress the caret is the input method's.
             guard !applying, let view = notification.object as? NSTextView, !view.hasMarkedText() else { return }
-            parent.onCaret(view.selectedRange().location)
+            agreedCaret = view.selectedRange().location
+            parent.onCaret(agreedCaret)
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {

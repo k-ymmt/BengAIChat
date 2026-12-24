@@ -6,28 +6,36 @@ import SwiftUI
 
 /// An agent's message, or any text written as Markdown. `writing` for one still being
 /// written: it is read chunk by chunk, and only the chunk it grows into is read again as
-/// characters arrive.
+/// characters arrive. It is read as the chat's style says (`ChatStyle.reading`).
 ///
 /// Its text can be selected. Put no accessibility label on it: give one to a view around it.
 public struct MarkdownText: View {
     private let text: String
     private let writing: Bool
 
+    @Environment(\.chatStyle) private var style
+
     public init(text: String, writing: Bool = false) {
         self.text = text
         self.writing = writing
     }
 
+    /// A text and how it was read.
+    private struct Read: Hashable {
+        /// As it is spelled: two spellings of the same letters are two texts, whose links
+        /// lead where each of them says.
+        var text: Spelled
+        var reading: Markdown.Reading
+    }
+
     /// The texts read before: a message being written is drawn again for each piece that
     /// arrives, and a conversation draws a finished one again whenever it comes into view.
-    /// Kept by the text as it is spelled: two spellings of the same letters are two texts,
-    /// whose links lead where each of them says.
-    @MainActor private static var read: [Spelled: [Markdown.Block]] = [:]
+    @MainActor private static var read: [Read: [Markdown.Block]] = [:]
 
-    @MainActor private static func blocks(_ text: String, keep: Bool, room: Int = 500) -> [Markdown.Block] {
-        let key = Spelled(text)
+    @MainActor private static func blocks(_ text: String, reading: Markdown.Reading, keep: Bool, room: Int = 500) -> [Markdown.Block] {
+        let key = Read(text: Spelled(text), reading: reading)
         if let known = read[key] { return known }
-        let blocks = Markdown.blocks(text)
+        let blocks = Markdown.blocks(text, reading: reading)
         // The chunk a message is still being written into is a new text with each piece
         // that arrives, and is never read as it was again: it is not kept.
         guard keep else { return blocks }
@@ -43,10 +51,10 @@ public struct MarkdownText: View {
             {
                 let chunks = Markdown.chunks(text)
                 let room = max(500, chunks.count * 2)
-                return chunks.indices.flatMap { Self.blocks(chunks[$0], keep: $0 < chunks.count - 1, room: room) }
+                return chunks.indices.flatMap { Self.blocks(chunks[$0], reading: style.reading, keep: $0 < chunks.count - 1, room: room) }
             }()
         } else {
-            Self.blocks(text, keep: true)
+            Self.blocks(text, reading: style.reading, keep: true)
         }
         MarkdownBlocks(blocks: blocks)
             .messageText()
