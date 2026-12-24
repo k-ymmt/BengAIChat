@@ -102,22 +102,26 @@ public enum Markdown {
         var position = text.startIndex
         /// Whether the lines since the last cut hold anything but blank lines.
         var written = false
-        // A carriage return and a line feed together are one Character, and end a line as a line feed does.
-        func lineEnd(from index: String.Index) -> String.Index? { text[index...].firstIndex(where: { $0 == "\n" || $0 == "\r\n" }) }
+        // A line feed, a carriage return, or the two together (one Character) end a line.
+        func lineEnd(from index: String.Index) -> String.Index? { text[index...].firstIndex(where: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }) }
+        // A line that Markdown takes for a blank one: nothing but spaces and tabs. A line of other space (a wide space) is text.
+        func isBlank(_ line: Substring) -> Bool { line.allSatisfy { $0 == " " || $0 == "\t" } }
+        // The column the spaces of a blank line reach: a tab reaches to the next fourth column.
+        func reach(_ line: Substring) -> Int { line.reduce(0) { $1 == "\t" ? ($0 / 4 + 1) * 4 : $0 + 1 } }
         while position < text.endIndex {
             let end = lineEnd(from: position)
             let next = end.map { text.index(after: $0) } ?? text.endIndex
             let line = text[position..<(end ?? text.endIndex)]
-            if !line.allSatisfy(\.isWhitespace) {
+            if !isBlank(line) {
                 code.take(line)
                 written = true
             } else if !code.open {
-                code.blank()
+                code.blank(reaching: reach(line))
                 // A blank line ends the chunk; the blank lines after it stay with it.
                 if written, end != nil {
                     var after = next
-                    while after < text.endIndex, let blankEnd = lineEnd(from: after),
-                          text[after..<blankEnd].allSatisfy(\.isWhitespace) {
+                    while after < text.endIndex, let blankEnd = lineEnd(from: after), isBlank(text[after..<blankEnd]) {
+                        code.blank(reaching: reach(text[after..<blankEnd]))
                         after = text.index(after: blankEnd)
                     }
                     chunks.append(String(text[start..<after]))
@@ -140,12 +144,15 @@ public enum Markdown {
     /// item ends the item and its code with it, and a block may open on the line of the
     /// item's marker (`- ```sh`). So the open list items are followed too, and of the lines
     /// around them as much as tells where an item begins and ends: text that the next line
-    /// may go on with, a line under text that makes it a heading, a rule, a quote, and a
-    /// table, whose rows no line goes on with from outside and which any item breaks off.
+    /// may go on with, a line under text that makes it a heading, a rule, a quote, HTML that
+    /// stands as a block, and a table, whose rows no line goes on with from outside and which
+    /// any item breaks off.
     ///
-    /// Fenced code in a quote (`> ```) never holds a blank line of the text, and is followed
-    /// only to know whether the quote ends in text. Not followed: a list inside a quote, and
-    /// a tab that reaches across the column an item's words begin at.
+    /// Fenced code in a quote (`> ```) never holds a blank line of the text, and is followed,
+    /// through the quotes inside the quote, only to know whether the quote ends in text. Not
+    /// followed: a list inside a quote, a tab that reaches across the column an item's words
+    /// begin at, and the lines a block of HTML holds after its first, which are read as any
+    /// other lines though a fence among them opens no code.
     private struct FencedCode {
         /// The open list items, the outermost first: the column the words of each begin at.
         private var items: [Int] = []
@@ -166,23 +173,41 @@ public enum Markdown {
         private var table = false
         /// The line before was a line of a quote, or went on with the text of one.
         private var quoted = false
-        /// The fence that opened the block the lines of the quote are in.
-        private var quotedFence: (mark: UInt8, count: Int)?
+        /// How many quotes, one inside another, the line before stood in: what it was is kept of the innermost.
+        private var quotes = 0
+        /// The fence that opened the block the lines of the quote are in, and how many quotes that block stands in.
+        private var quotedFence: (mark: UInt8, count: Int, quotes: Int)?
         /// The line before was the marker of a list item and nothing else.
         private var bare = false
 
         /// The lines are in a block of fenced code.
         var open: Bool { fence != nil }
 
-        /// A blank line outside code.
-        mutating func blank() {
+        /// How many of the open items a line whose words begin at `column` stands in. Each
+        /// item begins right of the one it stands in, so the items are halved, not gone
+        /// through: a text may open thousands on one line.
+        private func within(_ column: Int) -> Int {
+            var low = 0
+            var high = items.count
+            while low < high {
+                let middle = (low + high) / 2
+                if items[middle] > column { high = middle } else { low = middle + 1 }
+            }
+            return low
+        }
+
+        /// A blank line outside code, whose spaces reach `column`.
+        mutating func blank(reaching column: Int) {
             paragraph = false
             table = false
             quoted = false
             quotedFence = nil
-            // An item that begins with a blank line holds nothing when another follows.
-            if bare { items.removeLast() }
-            bare = false
+            // An item that is a marker and nothing else is over with a blank line, unless
+            // the line's spaces reach the column its words would begin at.
+            if bare, let words = items.last, column < words {
+                items.removeLast()
+                bare = false
+            }
         }
 
         /// A line that is not blank.
@@ -199,8 +224,7 @@ public enum Markdown {
                 fence = nil
             }
             // The items the line stands in.
-            var depth = items.count
-            while depth > 0, items[depth - 1] > line.column { depth -= 1 }
+            let depth = within(line.column)
             var base = depth > 0 ? items[depth - 1] : 0
             /// The line may go on with the text of the line before, in the same item and quote.
             var continues = paragraph
@@ -234,8 +258,8 @@ public enum Markdown {
                     paragraph = false
                     return
                 }
-                // A line under text that makes the text a heading; a rule; a heading.
-                if (continues && line.isUnderline) || line.isRule || line.isHeading {
+                // A line under text that makes the text a heading; a rule; a heading; HTML.
+                if (continues && line.isUnderline) || line.isRule || line.isHeading || line.isHtml {
                     paragraph = false
                     return
                 }
@@ -288,21 +312,47 @@ public enum Markdown {
         /// `rows`: it was of a table in the quote.
         private mutating func takeQuoted(_ rest: Line, continues: Bool, rows: Bool) {
             var line = rest
-            let from = line.column
-            line.skipSpace()
-            let set = line.column - from
-            if let open = quotedFence {
-                if set <= 3, line.run(of: open.mark) >= open.count, line.onlySpaceLeft { quotedFence = nil }
-                paragraph = false
-            } else if line.atEnd {
+            var continues = continues
+            var rows = rows
+            // The quotes the line stands in, one inside another: a mark for each.
+            var quotes = 1
+            var set = 0
+            while true {
+                let from = line.column
+                line.skipSpace()
+                set = line.column - from
+                if let open = quotedFence, open.quotes == quotes {
+                    // A line of the code: a mark after these is a letter of it.
+                    if set <= 3, line.run(of: open.mark) >= open.count, line.onlySpaceLeft { quotedFence = nil }
+                    paragraph = false
+                    return
+                }
+                guard line.isQuote(set: set) else { break }
+                line.stepQuote()
+                quotes += 1
+            }
+            // Outside the quote the code stood in: that quote is over, and its code with it.
+            quotedFence = nil
+            if quotes != self.quotes {
+                // Fewer marks than the line before: more of its text all the same, unless the
+                // line begins something. More marks begin a quote inside, which breaks the text off.
+                if quotes < self.quotes, continues, !line.atEnd, !line.begins(set: set) {
+                    cells = line.cells(afterSpace: set > 0)
+                    return
+                }
+                continues = false
+                rows = false
+            }
+            self.quotes = quotes
+            if line.atEnd {
                 paragraph = false
             } else if set > 3 {
                 paragraph = continues
                 if continues { cells = line.cells(afterSpace: false) }
             } else if let found = line.fence() {
-                quotedFence = found
+                quotedFence = (found.mark, found.count, quotes)
                 paragraph = false
-            } else if (continues && line.isUnderline) || line.isRule || line.isHeading {
+            } else if (continues && line.isUnderline) || line.isRule || line.isHeading || line.isHtml {
                 paragraph = false
             } else {
                 takeWords(line, continues: continues, rows: rows)
@@ -485,6 +535,52 @@ public enum Markdown {
             return atEnd || column - marker >= 5 ? marker + 1 : column
         }
 
+        /// The elements whose tag, opening or closing, breaks off text: those of CommonMark,
+        /// of its versions 0.29 and 0.31 both.
+        private static let blockElements: Set<String> = [
+            "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup",
+            "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame",
+            "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link",
+            "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p", "param", "search", "section",
+            "source", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
+        ]
+        /// The elements whose opening tag alone does, and not when `/>` ends its name.
+        private static let spanningElements: Set<String> = ["pre", "script", "style", "textarea"]
+
+        /// HTML that breaks off text begins here: a comment, a declaration, an instruction,
+        /// or the tag of an element that stands as a block (`<!--`, `<?`, `<!` and a letter,
+        /// `<![CDATA[`, and a tag whose name a space, a tab, `>`, `/>` or the line ends). No
+        /// line goes on with it as with text. A tag of any other element breaks off no text.
+        var isHtml: Bool {
+            guard byte == UInt8(ascii: "<") else { return false }
+            let rest = bytes[bytes.index(after: at)...]
+            if rest.starts(with: "!--".utf8) || rest.starts(with: "?".utf8) || rest.starts(with: "![CDATA[".utf8) { return true }
+            var index = rest.startIndex
+            func letter(_ byte: UInt8) -> UInt8? {
+                switch byte {
+                case UInt8(ascii: "a")...UInt8(ascii: "z"): byte
+                case UInt8(ascii: "A")...UInt8(ascii: "Z"): byte + 32
+                default: nil
+                }
+            }
+            if rest.first == UInt8(ascii: "!") {
+                index = rest.index(after: index)
+                return index < rest.endIndex && letter(rest[index]) != nil
+            }
+            let closing = rest.first == UInt8(ascii: "/")
+            if closing { index = rest.index(after: index) }
+            var name: [UInt8] = []
+            while index < rest.endIndex, name.count <= 10,
+                  let next = letter(rest[index]) ?? ((UInt8(ascii: "0")...UInt8(ascii: "9")).contains(rest[index]) ? rest[index] : nil) {
+                name.append(next)
+                index = rest.index(after: index)
+            }
+            let ended = index == rest.endIndex || Self.isSpace(rest[index]) || rest[index] == UInt8(ascii: ">")
+            let named = String(decoding: name, as: UTF8.self)
+            if !closing, Self.spanningElements.contains(named) { return ended }
+            return Self.blockElements.contains(named) && (ended || rest[index...].starts(with: "/>".utf8))
+        }
+
         /// Reads over the mark of a quote that stands here, and the one space after it.
         mutating func stepQuote() {
             step()
@@ -501,7 +597,7 @@ public enum Markdown {
         func begins(set: Int) -> Bool {
             guard set <= 3 else { return false }
             var rest = self
-            if fence() != nil || rest.isRule || isHeading || byte == UInt8(ascii: ">") { return true }
+            if fence() != nil || rest.isRule || isHeading || isHtml || byte == UInt8(ascii: ">") { return true }
             // The text broken off is not of the container the item would stand in: any item does.
             return rest.item(interrupting: false) != nil
         }

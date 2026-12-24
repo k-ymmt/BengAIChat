@@ -223,11 +223,27 @@ struct MarkdownTests {
         ("- a | b\n  c\nx\n     ```\n\ny\n  ```", ["- a | b\n  c\nx\n     ```\n\ny\n  ```"]),
         // Text whose line under a header named another number of cells is text for good.
         ("t\n| --- | --- |\n--- | ---\n2. x\n    ```\n    a\n\n    b", ["t\n| --- | --- |\n--- | ---\n2. x\n    ```\n    a\n\n", "    b"]),
+        // HTML that stands as a block breaks off the text of an item from outside it, and the fence after it is the text's own.
+        ("- item\n<!-- split -->\n  ~~~md\nfirst\n\n[example](https://example.com)\n~~~\n\n後", ["- item\n<!-- split -->\n  ~~~md\nfirst\n\n[example](https://example.com)\n~~~\n\n", "後"]),
+        ("- item\n</DIV>\n\n  ~~~\na\n\nb\n~~~\n\n後", ["- item\n</DIV>\n\n", "  ~~~\na\n\nb\n~~~\n\n", "後"]),
+        // The tag of any other element is more of the text.
+        ("- item\n<span>\n  ~~~\n  a\n\n  b\n  ~~~\n\n後", ["- item\n<span>\n  ~~~\n  a\n\n  b\n  ~~~\n\n", "後"]),
+        // A quote inside a quote: its heading is no text, so the line after it is not of the item.
+        ("- > > # Title\ntext\n  ~~~\na\n\n# b\n~~~\n\n後", ["- > > # Title\ntext\n  ~~~\na\n\n# b\n~~~\n\n", "後"]),
+        // A line of a wide space is text, not a blank line: it ends the item, and cuts nothing.
+        ("- ~~~\n  a\n\u{3000}\n  ~~~\nx\n\n# b\n~~~\n\n後", ["- ~~~\n  a\n\u{3000}\n  ~~~\nx\n\n# b\n~~~\n\n", "後"]),
+        ("一\n\u{3000}\n二", ["一\n\u{3000}\n二"]),
+        // An item that is a marker alone is over with a blank line, unless the line's spaces reach where its words would begin.
+        ("-\n\t\n     ```\n     a\n\n     b\n     ```\n\n後", ["-\n\t\n", "     ```\n     a\n\n     b\n     ```\n\n", "後"]),
+        ("-\n\n     ```\n     a\n\n     b", ["-\n\n", "     ```\n     a\n\n", "     b"]),
         // An item whose words begin after a tab.
         ("-\titem\n\n\t```\n\ta\n\n\tb\n\t```\n\n後", ["-\titem\n\n", "\t```\n\ta\n\n\tb\n\t```\n\n", "後"]),
         // Lines that end in a carriage return and a line feed, among others that do not.
         ("```\r\na\r\n\r\nb\n```\r\n\r\n後", ["```\r\na\r\n\r\nb\n```\r\n\r\n", "後"]),
         ("一\r\n\r\n二", ["一\r\n\r\n", "二"]),
+        // A carriage return alone ends a line too.
+        ("```\ra\r\rb\r```\r\r後", ["```\ra\r\rb\r```\r\r", "後"]),
+        ("- item\r  ```\r  a\r\r  b\r     ```\r\r後", ["- item\r  ```\r  a\r\r  b\r     ```\r\r", "後"]),
         ("\n\n一", ["\n\n一"]),
         ("一\n\n", ["一\n\n"]),
         ("", [""]),
@@ -244,6 +260,16 @@ struct MarkdownTests {
         var chunks: [String] = []
         let taken = clock.measure { chunks = Markdown.chunks(text) }
         #expect(chunks.count == 3)
+        #expect(taken < .seconds(5))
+    }
+
+    @Test("lines under a list set in thousands deep are each placed by halving, not by going through the items")
+    func chunksUnderDeepItems() {
+        let text = String(repeating: "- ", count: 20_000) + "a\n" + String(repeating: "b\n", count: 20_000) + "\n後"
+        let clock = ContinuousClock()
+        var chunks: [String] = []
+        let taken = clock.measure { chunks = Markdown.chunks(text) }
+        #expect(chunks.count == 2)
         #expect(taken < .seconds(5))
     }
 
@@ -267,7 +293,7 @@ struct MarkdownTests {
         var options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
         options.appliesSourcePositionAttributes = true
         let parsed = try AttributedString(markdown: text, options: options)
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" })
         var blocks: [Int: (lines: ClosedRange<Int>, fenced: Bool)] = [:]
         for run in parsed.runs {
             guard let block = run.presentationIntent?.components.first(where: { if case .codeBlock = $0.kind { true } else { false } }),
@@ -281,7 +307,7 @@ struct MarkdownTests {
         return blocks.values.filter(\.fenced).map(\.lines)
     }
 
-    @Test("never cut inside a fenced block as Markdown reads the whole text: lists, fences and text set in every which way")
+    @Test("never cut inside a fenced block as Markdown reads the whole text: lists, fences, quotes, tables, HTML and text set in every which way")
     func chunksKeepFencedBlocksWhole() throws {
         // More rounds, from another number, when asked: `FUZZ_ROUNDS=200000 FUZZ_SEED=7 swift test`.
         let asked = ProcessInfo.processInfo.environment
@@ -290,13 +316,19 @@ struct MarkdownTests {
         let markers = ["- ", "* ", "+ ", "1. ", "2) ", "10. ", "-   ", "-      ", "-\t", "-"]
         let fences = ["```", "~~~", "````", "```sh", "``` `x`", "~~~ ~"]
         let tables = ["| a | b |", "| --- | --- |", "a | b", "--- | ---", ":-", "-|-", "- | -", "| - |", "| a |", "|---|:-:|", "x | y | z", "a \\| b", "> | a | b |", "> | - | - |", "> a | b", "- a | b", "1. | a |"]
+        let quotes = [">", ">t", ">  ```", "> ---", "> - t", "> > t", ">> ```", "> > # h", "- > > t", "> > ---", ">>", "> > | a |", "===", "--"]
+        // HTML that is over with its line: the lines a block of HTML holds after its first are not followed.
+        let html = ["<!-- c -->", "<!X>", "<?x ?>", "<![CDATA[x]]>"]
+        let ends = ["\n", "\n", "\n", "\n", "\n", "\n", "\r\n", "\r"]
         for _ in 0..<rounds {
             var lines: [String] = []
             for index in 0..<(4 + numbers.next(12)) {
                 let indent = String(repeating: " ", count: numbers.next(9))
-                switch numbers.next(12) {
+                switch numbers.next(14) {
+                case 12: lines.append(indent + numbers.one(of: quotes))
+                case 13: lines.append(indent + numbers.one(of: html))
                 case 10, 11: lines.append(indent + numbers.one(of: tables))
-                case 0, 1: lines.append("")
+                case 0, 1: lines.append(numbers.one(of: ["", "", "", " ", "\t", "\u{3000}"]))
                 case 2, 3: lines.append(indent + "t\(index)")
                 case 4, 5, 6: lines.append(indent + numbers.one(of: fences))
                 case 7: lines.append(indent + numbers.one(of: markers) + numbers.one(of: ["t\(index)", "```", "~~~", "", "- t\(index)"]))
@@ -304,14 +336,14 @@ struct MarkdownTests {
                 default: lines.append(indent + numbers.one(of: ["> t\(index)", "> ```", "---", "- - -", "# h\(index)", "\tt\(index)", "\t```"]))
                 }
             }
-            let text = lines.joined(separator: "\n")
+            let text = lines.dropLast().map { $0 + numbers.one(of: ends) }.joined() + (lines.last ?? "")
             let chunks = Markdown.chunks(text)
             #expect(chunks.joined() == text)
             let blocks = try fencedBlocks(text)
             var line = 0
             for chunk in chunks.dropLast() {
                 // The chunk ends with line `line`, and the next begins with the one after it.
-                line += chunk.count(where: { $0 == "\n" })
+                line += chunk.count(where: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" })
                 if let cut = blocks.first(where: { $0.lowerBound <= line && line < $0.upperBound }) {
                     Issue.record("a chunk ends with line \(line), inside the fenced block of lines \(cut): \(text.debugDescription)")
                     return
