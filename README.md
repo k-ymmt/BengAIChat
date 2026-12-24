@@ -135,6 +135,11 @@ Keep the caret as the field tells it, from `onChange` and from `onCaret`, also i
 offers no candidates: a `caret` that is not the one the field told last is taken for the
 app's own, and the field's caret is put there.
 
+Keep what the field tells at once, inside `onChange` and `onCaret`. Each time it told
+something the field is drawn again with what the app holds then, so that a text the app takes
+back in the same turn of the run loop (a message sent with its last letter) leaves the field
+too; a text or a caret other than the one told is, there as anywhere, the app's own.
+
 On the Mac, Return sends and Shift+Return breaks the line, or Return breaks the line and the
 app sends by a key of its own (`returnKey`). On iOS Return breaks the line and a button of the
 app's sends.

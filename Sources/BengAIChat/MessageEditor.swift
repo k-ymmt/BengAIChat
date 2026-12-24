@@ -19,7 +19,10 @@ import SwiftUI
 ///
 /// The app keeps the caret as the field tells it, from `onChange` and from `onCaret`: a
 /// `caret` that is not the one the field told last is taken for the app's own, and the
-/// field's caret is put there.
+/// field's caret is put there. It keeps them at once, inside those closures: once it was
+/// told something the field is drawn again with what the app holds then, and a text or a
+/// caret that is not the one told is the app's own (a message sent in the same turn of the
+/// run loop as its last letter leaves an empty field).
 ///
 /// On the Mac the keys the candidates take are asked of `onKey` first, and Return does what
 /// `returnKey` says. On iOS no key is asked and Return always breaks the line: a candidate
@@ -46,6 +49,14 @@ public struct MessageEditor: View {
     private let onSubmit: () -> Void
 
     @Environment(\.chatStyle) private var style
+
+    /// Counts what the field told the app, so that the field is drawn again each time, with
+    /// what the app holds then. SwiftUI draws a view again only when what it is given is not
+    /// what it was given last, and an app may hold, a moment after it was told, just what
+    /// it held when the field was last drawn: a word written and sent before the views were
+    /// drawn again leaves the app with the empty text it had, and the field, never drawn
+    /// again, would keep the word.
+    @State private var told = 0
 
     /// - Parameters:
     ///   - text: What the field holds.
@@ -87,7 +98,7 @@ public struct MessageEditor: View {
 
     public var body: some View {
         #if os(macOS)
-        MessageField(text: text, caret: caret, lines: lines, returnKey: returnKey, textColor: style.editorText, onChange: onChange, onCaret: onCaret, onKey: onKey, onFocus: onFocus, onSubmit: onSubmit)
+        MessageField(text: text, caret: caret, told: told, lines: lines, returnKey: returnKey, textColor: style.editorText, onChange: tellChange, onCaret: tellCaret, onKey: onKey, onFocus: onFocus, onSubmit: onSubmit)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty, !placeholder.isEmpty {
                     Text(placeholder)
@@ -99,7 +110,7 @@ public struct MessageEditor: View {
             }
             .accessibilityLabel(label ?? placeholder)
         #else
-        MessageField(text: text, caret: caret, lines: lines, label: label ?? placeholder, textColor: style.editorText, tint: style.accent, onChange: onChange, onCaret: onCaret, onFocus: onFocus)
+        MessageField(text: text, caret: caret, told: told, lines: lines, label: label ?? placeholder, textColor: style.editorText, tint: style.accent, onChange: tellChange, onCaret: tellCaret, onFocus: onFocus)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty, !placeholder.isEmpty {
                     Text(placeholder)
@@ -110,6 +121,16 @@ public struct MessageEditor: View {
                 }
             }
         #endif
+    }
+
+    private func tellChange(_ text: String, _ caret: Int) {
+        told &+= 1
+        onChange(text, caret)
+    }
+
+    private func tellCaret(_ caret: Int) {
+        told &+= 1
+        onCaret(caret)
     }
 }
 
@@ -130,6 +151,9 @@ public struct MessageEditor: View {
 private struct MessageField: NSViewRepresentable {
     var text: String
     var caret: Int
+    /// How often the field told the app something (`MessageEditor.told`): a field that told
+    /// is given what the app holds again, also when that is what the field was given last.
+    var told: Int
     /// The box starts `lines.lowerBound` lines high and grows with its text up to
     /// `lines.upperBound` lines, as the field on iOS does; past that it scrolls.
     var lines: ClosedRange<Int>
@@ -384,6 +408,9 @@ private final class FocusTellingTextView: NSTextView {
 private struct MessageField: UIViewRepresentable {
     var text: String
     var caret: Int
+    /// How often the field told the app something (`MessageEditor.told`): a field that told
+    /// is given what the app holds again, also when that is what the field was given last.
+    var told: Int
     /// The box starts `lines.lowerBound` lines high and grows with its text up to
     /// `lines.upperBound` lines; past that it scrolls.
     var lines: ClosedRange<Int>

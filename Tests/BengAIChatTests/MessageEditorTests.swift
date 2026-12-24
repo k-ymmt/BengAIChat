@@ -4,6 +4,22 @@ import SwiftUI
 import Testing
 @testable import BengAIChat
 
+/// An app's model that tells the views of its changes one property at a time, and sends what
+/// was written on Return.
+@MainActor
+@Observable
+final class SendingModel {
+    var text = ""
+    var caret = 0
+    var sent: [String] = []
+
+    func send() {
+        sent.append(text)
+        text = ""
+        caret = 0
+    }
+}
+
 /// The field on the Mac, in a window that is never shown: what it takes from the model while
 /// an input method's conversion is in progress, and how high it stands at the width it is given.
 ///
@@ -152,6 +168,70 @@ struct MessageEditorTests {
         view.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
         settle(window)
         #expect(model.text == "x/clかな")
+    }
+
+    private struct SendingRoot: View {
+        let model: SendingModel
+
+        var body: some View {
+            MessageEditor(
+                text: model.text,
+                caret: model.caret,
+                onChange: { text, caret in
+                    model.text = text
+                    model.caret = caret
+                },
+                onCaret: { model.caret = $0 },
+                onSubmit: model.send
+            )
+        }
+    }
+
+    /// A window with the field of `model` in it, and the field's text view.
+    private func window(_ model: SendingModel) throws -> (window: NSWindow, view: NSTextView) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 400), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: SendingRoot(model: model))
+        window.contentView = hosting
+        settle(window)
+        func textView(in view: NSView) -> NSTextView? {
+            (view as? NSTextView) ?? view.subviews.lazy.compactMap { textView(in: $0) }.first
+        }
+        return (window, try #require(textView(in: hosting)))
+    }
+
+    @Test("a word written and sent before the views are drawn again leaves the field")
+    func sentAtOnce() throws {
+        let model = SendingModel()
+        let (window, view) = try window(model)
+        window.makeFirstResponder(view)
+        for word in ["one", "two"] {
+            // The last letter and Return in one turn of the run loop: the model holds an
+            // empty text again, as it did when the field was last drawn.
+            view.insertText(word, replacementRange: NSRange(location: NSNotFound, length: 0))
+            view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            settle(window)
+            #expect(view.string == "")
+            #expect(view.selectedRange() == NSRange(location: 0, length: 0))
+        }
+        #expect(model.sent == ["one", "two"])
+    }
+
+    @Test("a caret the model puts back before the views are drawn again goes back in the field")
+    func caretPutBackAtOnce() throws {
+        let model = SendingModel()
+        model.text = "one two"
+        model.caret = 7
+        let (window, view) = try window(model)
+        window.makeFirstResponder(view)
+        #expect(view.selectedRange() == NSRange(location: 7, length: 0))
+        // The user moves the caret, and the model puts it back where it stood when the
+        // field was last drawn.
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        #expect(model.caret == 3)
+        model.caret = 7
+        settle(window)
+        #expect(view.selectedRange() == NSRange(location: 7, length: 0))
     }
 
     @Test("the caret goes where the model puts it, and stays where the user put it")
